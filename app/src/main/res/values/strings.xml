@@ -179,4 +179,20 @@
     <string name="admin_file_lock_opt2_desc">Upgraded V9 binary container with day expiry for any file type.</string>
     <string name="admin_file_lock_opt3_title">Option 3 · .a9xbd Zero-Clue Blob</string>
     <string name="admin_file_lock_opt3_desc">Opaque headerless app-only container. Unreadable outside ARIYAN GLORY PRO.</string>
+    <string name="a9x_decoder_pill">Decode .A9X</string>
+    <string name="a9x_decoder_title">Import &amp; Decode .A9X</string>
+    <string name="a9x_decoder_subtitle">Import a local .A9X file and recover its original file (e.g. main.A9X → main.py).</string>
+    <string name="a9x_decoder_import_button">Import Local .A9X File</string>
+    <string name="a9x_decoder_decoding">Decoding…</string>
+    <string name="a9x_decoder_clear">Clear</string>
+    <string name="a9x_decoder_supported_hint">Supports .A9X (V9 &amp; V7), .a9xbd, Stealth .py, ARAPP501, ARLOCK01, and PYLOCK01.</string>
+    <string name="a9x_decoder_password_required">Enter password to decode this file.</string>
+    <string name="a9x_decoder_password_label">Container Password</string>
+    <string name="a9x_decoder_decode_button">Decode Original File</string>
+    <string name="a9x_decoder_save_as">Save %1$s</string>
+    <string name="a9x_decoder_downloads_btn">Downloads</string>
+    <string name="cd_a9x_decoder">Open local A9X file importer and decoder</string>
+    <string name="cd_close_dialog">Close dialog</string>
+    <string name="cd_toggle_password">Toggle password visibility</string>
+    <string name="cd_copy_decoded_source">Copy decoded source code</string>
 </resources>

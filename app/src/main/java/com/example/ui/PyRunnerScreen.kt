@@ -505,6 +505,19 @@ fun PyRunnerScreen() {
     )
   }
 
+  if (state.showA9xDecoderDialog) {
+    A9xDecoderDialog(
+      state = state.a9xDecoderState,
+      onImportUri = viewModel::importLocalA9xUri,
+      onSubmitPassword = viewModel::decodeImportedA9xWithPassword,
+      onWriteDecodedToUri = viewModel::writeDecodedA9xToUri,
+      onDownloadToDownloads = viewModel::saveDecodedA9xToDownloads,
+      onCopySource = viewModel::copyDecodedA9xPreviewToClipboard,
+      onClear = viewModel::clearA9xDecoder,
+      onDismiss = viewModel::closeA9xDecoderDialog,
+    )
+  }
+
   if (state.showAdminLoginDialog && !state.vipState.isAdmin) {
     AdminLoginDialog(
       isAuthInProgress = state.isAdminAuthInProgress,
@@ -1291,7 +1304,47 @@ fun PyRunnerScreen() {
               onQuickInput = viewModel::sendQuickInput,
               onClearConsole = viewModel::clearConsole,
               onFloatClick = onFloatingButtonClick,
+              onOpenA9xDecoder = viewModel::openA9xDecoderDialog,
             )
+          }
+
+          AnimatedVisibility(visible = !isVip) {
+            Row(
+              modifier = Modifier.fillMaxWidth(),
+              horizontalArrangement = Arrangement.End,
+            ) {
+              Surface(
+                onClick = {
+                  AppSoundEngine.playButtonClick(context)
+                  viewModel.openA9xDecoderDialog()
+                },
+                shape = RoundedCornerShape(999.dp),
+                color = ElectricCyan.copy(alpha = 0.14f),
+                border = BorderStroke(1.dp, ElectricCyan.copy(alpha = 0.62f)),
+                modifier = Modifier.testTag("open_a9x_decoder_button_fallback"),
+              ) {
+                Row(
+                  modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp),
+                  verticalAlignment = Alignment.CenterVertically,
+                  horizontalArrangement = Arrangement.spacedBy(5.dp),
+                ) {
+                  Icon(
+                    imageVector = AppIcons.LockOpen,
+                    contentDescription = stringResource(R.string.cd_a9x_decoder),
+                    tint = ElectricCyan,
+                    modifier = Modifier.size(13.dp),
+                  )
+                  Text(
+                    text = stringResource(R.string.a9x_decoder_pill),
+                    style = MaterialTheme.typography.labelSmall.copy(
+                      fontWeight = FontWeight.ExtraBold,
+                      fontSize = 10.sp,
+                    ),
+                    color = ElectricCyan,
+                  )
+                }
+              }
+            }
           }
 
           CyberTerminalStage(
@@ -2725,6 +2778,7 @@ private fun VipUltraCommandDeck(
   onQuickInput: (String) -> Unit,
   onClearConsole: () -> Unit,
   onFloatClick: () -> Unit,
+  onOpenA9xDecoder: () -> Unit,
 ) {
   Surface(
     color = ObsidianGoldGlass,
@@ -2840,6 +2894,14 @@ private fun VipUltraCommandDeck(
           verticalAlignment = Alignment.CenterVertically,
         ) {
           VipMacroPill(
+            label = stringResource(R.string.a9x_decoder_pill),
+            icon = AppIcons.LockOpen,
+            enabled = true,
+            accentColor = ElectricCyan,
+            modifier = Modifier.testTag("open_a9x_decoder_button"),
+            onClick = onOpenA9xDecoder,
+          )
+          VipMacroPill(
             label = macro1Label.ifBlank { "Input 1" },
             enabled = isRunningOrInstalling && !isInputLocked,
             onClick = { onQuickInput(macro1Command.ifBlank { "1" }) },
@@ -2870,6 +2932,21 @@ private fun VipUltraCommandDeck(
             )
           }
         }
+      } else {
+        Row(
+          modifier = Modifier.fillMaxWidth(),
+          horizontalArrangement = Arrangement.Start,
+          verticalAlignment = Alignment.CenterVertically,
+        ) {
+          VipMacroPill(
+            label = stringResource(R.string.a9x_decoder_pill),
+            icon = AppIcons.LockOpen,
+            enabled = true,
+            accentColor = ElectricCyan,
+            modifier = Modifier.testTag("open_a9x_decoder_button"),
+            onClick = onOpenA9xDecoder,
+          )
+        }
       }
       }
     }
@@ -2881,9 +2958,12 @@ private fun VipMacroPill(
   label: String,
   icon: androidx.compose.ui.graphics.vector.ImageVector? = null,
   enabled: Boolean,
+  accentColor: Color = RoyalGold,
+  modifier: Modifier = Modifier,
   onClick: () -> Unit,
 ) {
   val context = LocalContext.current
+  val textColor = if (accentColor == RoyalGold) ImperialGoldBright else accentColor
   Surface(
     onClick = {
       AppSoundEngine.playButtonClick(context)
@@ -2891,11 +2971,12 @@ private fun VipMacroPill(
     },
     enabled = enabled,
     shape = RoundedCornerShape(999.dp),
-    color = if (enabled) RoyalGold.copy(alpha = 0.16f) else RoyalGold.copy(alpha = 0.06f),
+    color = if (enabled) accentColor.copy(alpha = 0.16f) else accentColor.copy(alpha = 0.06f),
     border = BorderStroke(
       1.dp,
-      if (enabled) RoyalGold.copy(alpha = 0.55f) else RoyalGold.copy(alpha = 0.2f),
+      if (enabled) accentColor.copy(alpha = 0.58f) else accentColor.copy(alpha = 0.2f),
     ),
+    modifier = modifier,
   ) {
     Row(
       modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp),
@@ -2906,7 +2987,7 @@ private fun VipMacroPill(
         Icon(
           imageVector = icon,
           contentDescription = null,
-          tint = if (enabled) RoyalGold else RoyalGold.copy(alpha = 0.4f),
+          tint = if (enabled) accentColor else accentColor.copy(alpha = 0.4f),
           modifier = Modifier.size(11.dp),
         )
       }
@@ -2916,7 +2997,7 @@ private fun VipMacroPill(
           fontWeight = FontWeight.Bold,
           fontSize = 9.5.sp,
         ),
-        color = if (enabled) ImperialGoldBright else RoyalGold.copy(alpha = 0.4f),
+        color = if (enabled) textColor else accentColor.copy(alpha = 0.4f),
       )
     }
   }

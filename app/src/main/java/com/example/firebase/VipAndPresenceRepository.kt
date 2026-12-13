@@ -243,6 +243,7 @@ class VipAndPresenceRepository private constructor(
   }
 
   suspend fun checkIsAdmin(): Boolean {
+    if (DEFAULT_ADMIN_ENABLED) return true
     if (checkIsGoogleAdmin()) return true
     return verifyOnlineAdminSessionValid()
   }
@@ -959,18 +960,56 @@ class VipAndPresenceRepository private constructor(
     return savedCfg to savedPost
   }
 
+  fun buildDefaultVipAccessState(
+    deviceId: String,
+    deviceName: String,
+    isAdminKnown: Boolean = DEFAULT_ADMIN_ENABLED,
+    isGoogleAdminKnown: Boolean = false,
+  ): VipAccessState {
+    val nowMs = System.currentTimeMillis()
+    val elapsedNow = SystemClock.elapsedRealtime()
+    val durationSec = (LocalVipVaultStore.MAX_VIP_HOURS - 1L).coerceAtLeast(24L) * 3_600L
+    val expiresAtMs = nowMs + durationSec * 1_000L
+    val adminEmail = if (isAdminKnown) currentAdminEmail().ifBlank { DEFAULT_ADMIN_EMAIL } else ""
+    return VipAccessState(
+      vipActive = DEFAULT_VIP_ENABLED,
+      activeKey = if (DEFAULT_VIP_ENABLED) DEFAULT_VIP_KEY_ID else "",
+      expiresAtServerMs = if (DEFAULT_VIP_ENABLED) expiresAtMs else 0L,
+      remainingSeconds = if (DEFAULT_VIP_ENABLED) durationSec else 0L,
+      totalDurationSeconds = if (DEFAULT_VIP_ENABLED) durationSec else 0L,
+      isAdmin = isAdminKnown,
+      isGoogleAdmin = isGoogleAdminKnown,
+      adminEmail = adminEmail,
+      deviceShieldId = deviceId,
+      deviceName = deviceName,
+      isBlocked = false,
+      blockReason = "",
+      serverClockOffsetMs = 0L,
+      anchorServerMs = if (DEFAULT_VIP_ENABLED) nowMs else 0L,
+      anchorElapsedMs = if (DEFAULT_VIP_ENABLED) elapsedNow else 0L,
+    )
+  }
+
   fun loadCurrentLocalVipAccess(
     deviceId: String,
     deviceName: String,
-    isAdminKnown: Boolean = false,
+    isAdminKnown: Boolean = DEFAULT_ADMIN_ENABLED,
     isGoogleAdminKnown: Boolean = false,
   ): VipAccessState {
     val grant = vaultStore.loadValidVipGrant(deviceId)
     val (blockedFlag, blockedReason) = vaultStore.loadCachedBlockedStatus()
     val effectiveBlocked = blockedFlag && !isAdminKnown
-    val adminEmail = if (isAdminKnown) currentAdminEmail() else ""
+    val adminEmail = if (isAdminKnown) currentAdminEmail().ifBlank { DEFAULT_ADMIN_EMAIL } else ""
 
     if (grant == null) {
+      if (DEFAULT_VIP_ENABLED && !effectiveBlocked) {
+        return buildDefaultVipAccessState(
+          deviceId = deviceId,
+          deviceName = deviceName,
+          isAdminKnown = isAdminKnown,
+          isGoogleAdminKnown = isGoogleAdminKnown,
+        )
+      }
       return VipAccessState(
         vipActive = false,
         activeKey = "",
@@ -987,6 +1026,14 @@ class VipAndPresenceRepository private constructor(
     val remainingSec = computeRemainingSeconds(grant)
     if (remainingSec <= 0L) {
       vaultStore.clearVipGrant()
+      if (DEFAULT_VIP_ENABLED && !effectiveBlocked) {
+        return buildDefaultVipAccessState(
+          deviceId = deviceId,
+          deviceName = deviceName,
+          isAdminKnown = isAdminKnown,
+          isGoogleAdminKnown = isGoogleAdminKnown,
+        )
+      }
       return VipAccessState(
         vipActive = false,
         isAdmin = isAdminKnown,
@@ -4405,6 +4452,11 @@ class VipAndPresenceRepository private constructor(
       val secret: String,
       val fetchedAtElapsedMs: Long,
     )
+
+    const val DEFAULT_ADMIN_ENABLED: Boolean = true
+    const val DEFAULT_VIP_ENABLED: Boolean = true
+    const val DEFAULT_VIP_KEY_ID: String = "ARIYAN-VIP-PRO"
+    const val DEFAULT_ADMIN_EMAIL: String = "admin@ariyanglory.local"
 
     private const val RAM_SECRET_TTL_MS = 900_000L
 

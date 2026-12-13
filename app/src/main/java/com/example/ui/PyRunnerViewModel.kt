@@ -48,6 +48,8 @@ import com.example.firebase.signOutFromFirebase
 import com.example.network.NetworkRouteMode
 import com.example.network.NetworkRouteSettings
 import com.example.network.VercelApiClient
+import com.example.python.A9xDecodeOutcome
+import com.example.python.A9xFileDecoder
 import com.example.python.IntegrityGuard
 import com.example.python.PackageInstallStatus
 import com.example.python.PyLockCipher
@@ -95,6 +97,30 @@ data class PyLockToolState(
 ) {
   val hasOutput: Boolean
     get() = outputBytes.isNotEmpty() || encryptedCode.isNotEmpty()
+}
+
+data class A9xDecoderState(
+  val importedFileName: String = "",
+  val importedRawBytes: ByteArray = ByteArray(0),
+  val importedSizeBytes: Int = 0,
+  val decodedFileName: String = "",
+  val decodedRawBytes: ByteArray = ByteArray(0),
+  val decodedTextPreview: String = "",
+  val isTextPreviewable: Boolean = false,
+  val decodedMimeType: String = "application/octet-stream",
+  val detectedFormat: String = "",
+  val layersUnwrapped: Int = 0,
+  val validityDays: Int = 0,
+  val wasExpired: Boolean = false,
+  val requiresPassword: Boolean = false,
+  val passwordHint: String = "",
+  val isDecoding: Boolean = false,
+  val isSaving: Boolean = false,
+  val error: String? = null,
+  val successMessage: String? = null,
+) {
+  val hasDecodedOutput: Boolean
+    get() = decodedRawBytes.isNotEmpty() || decodedFileName.isNotBlank()
 }
 
 data class PyRunnerUiState(
@@ -145,6 +171,8 @@ data class PyRunnerUiState(
   val currentSigningCertSha256: String = "",
   val permanentLockReason: String? = null,
   val pyLockToolState: PyLockToolState = PyLockToolState(),
+  val showA9xDecoderDialog: Boolean = false,
+  val a9xDecoderState: A9xDecoderState = A9xDecoderState(),
   val adminTamperAlerts: List<TamperAlertRecord> = emptyList(),
   val vercelAdminSecrets: VercelAdminSecrets = VercelAdminSecrets(),
   val vercelVerifyInProgress: Boolean = false,
@@ -178,11 +206,13 @@ class PyRunnerViewModel(
   private val elapsedSecondsFlow = MutableStateFlow(0L)
   private val overlayPermissionFlow = MutableStateFlow(Settings.canDrawOverlays(app))
   private val vipStateFlow = MutableStateFlow(
-    VipAccessState(
-      deviceShieldId = deviceShieldId,
+    repo.buildDefaultVipAccessState(
+      deviceId = deviceShieldId,
       deviceName = deviceName,
+      isAdminKnown = VipAndPresenceRepository.DEFAULT_ADMIN_ENABLED,
     ),
   )
+  @Volatile private var adminSignedOutByUser: Boolean = false
   private val vipErrorFlow = MutableStateFlow<String?>(null)
   private val isVipSyncingFlow = MutableStateFlow(false)
   private val vipUnlockCelebrationKeyFlow = MutableStateFlow<String?>(null)
@@ -220,6 +250,8 @@ class PyRunnerViewModel(
   private val vaultSecretsErrorFlow = MutableStateFlow<String?>(null)
   private val vaultSecretsSuccessFlow = MutableStateFlow<String?>(null)
   private val pyLockToolFlow = MutableStateFlow(PyLockToolState())
+  private val showA9xDecoderDialogFlow = MutableStateFlow(false)
+  private val a9xDecoderStateFlow = MutableStateFlow(A9xDecoderState())
   private val adminTamperAlertsFlow = MutableStateFlow<List<TamperAlertRecord>>(emptyList())
   private val vercelAdminSecretsFlow = MutableStateFlow(VercelAdminSecrets())
   private val vercelVerifyInProgressFlow = MutableStateFlow(false)
@@ -382,6 +414,14 @@ class PyRunnerViewModel(
     )
   }
 
+  private val fileToolsUiFlow = combine(
+    pyLockToolFlow,
+    showA9xDecoderDialogFlow,
+    a9xDecoderStateFlow,
+  ) { pyLock, showDecoder, decoderState ->
+    Triple(pyLock, showDecoder, decoderState)
+  }
+
   val uiState: StateFlow<PyRunnerUiState> =
     combine(
       baseRunnerFlow,
@@ -394,7 +434,7 @@ class PyRunnerViewModel(
       firebaseMetaFlow,
       dismissedServerUpdateUrlFlow,
       IntegrityGuard.permanentLockReason,
-      pyLockToolFlow,
+      fileToolsUiFlow,
       dismissedTopNotifSignatureFlow,
       isGatewayConnectedFlow,
     ) { values ->
@@ -408,7 +448,11 @@ class PyRunnerViewModel(
       val meta = values[7] as FirebaseMetaSnapshot
       val dismissedServerUrl = values[8] as String?
       val permLockReason = values[9] as String?
-      val pyLockState = values[10] as PyLockToolState
+      @Suppress("UNCHECKED_CAST")
+      val fileTools = values[10] as Triple<PyLockToolState, Boolean, A9xDecoderState>
+      val pyLockState = fileTools.first
+      val showA9xDecoder = fileTools.second
+      val a9xDecoderState = fileTools.third
       val dismissedNotifSig = values[11] as String?
       val gatewayConnected = values[12] as Boolean
       val cfg = meta.configSnapshot.globalConfig
@@ -468,6 +512,8 @@ class PyRunnerViewModel(
         currentSigningCertSha256 = currentSigningCertSha256,
         permanentLockReason = permLockReason,
         pyLockToolState = pyLockState,
+        showA9xDecoderDialog = showA9xDecoder,
+        a9xDecoderState = a9xDecoderState,
         adminTamperAlerts = meta.vercelUi.tamperAlerts,
         vercelAdminSecrets = meta.vercelUi.secrets,
         vercelVerifyInProgress = meta.vercelUi.verifyInProgress,
@@ -485,9 +531,13 @@ class PyRunnerViewModel(
         val savedDismissedSig = dismissedTopNotifSignatureFlow.value
         val isHostRobolectric = com.example.security.NativeShieldBridge.isRobolectricHost()
         val initialLocalVip = if (isHostRobolectric) {
-          repo.loadCurrentLocalVipAccess(deviceShieldId, deviceName)
+          repo.loadCurrentLocalVipAccess(
+            deviceId = deviceShieldId,
+            deviceName = deviceName,
+            isAdminKnown = VipAndPresenceRepository.DEFAULT_ADMIN_ENABLED,
+          )
         } else {
-          VipAccessState(deviceShieldId = deviceShieldId, deviceName = deviceName)
+          vipStateFlow.value
         }
         PyRunnerUiState(
           hasOverlayPermission = overlayPermissionFlow.value,
@@ -506,9 +556,16 @@ class PyRunnerViewModel(
   init {
     applyTerminalBufferConfig(globalConfigFlow.value)
     isGatewayConnectedFlow.value = false
+    applyVerifiedVipState(vipStateFlow.value)
     if (com.example.security.NativeShieldBridge.isRobolectricHost()) {
       val integrityOk = IntegrityGuard.verifyOrExit(app)
-      applyVerifiedVipState(repo.loadCurrentLocalVipAccess(deviceShieldId, deviceName))
+      applyVerifiedVipState(
+        repo.loadCurrentLocalVipAccess(
+          deviceId = deviceShieldId,
+          deviceName = deviceName,
+          isAdminKnown = !adminSignedOutByUser && VipAndPresenceRepository.DEFAULT_ADMIN_ENABLED,
+        ),
+      )
       viewModelScope.launch {
         repo.flushPendingTamperReports(deviceShieldId, deviceName)
       }
@@ -522,7 +579,11 @@ class PyRunnerViewModel(
         val startup = withContext(Dispatchers.IO) {
           DeviceStartupSnapshot(
             integrityOk = IntegrityGuard.verifyOrExit(app),
-            localVip = repo.loadCurrentLocalVipAccess(deviceShieldId, deviceName),
+            localVip = repo.loadCurrentLocalVipAccess(
+              deviceId = deviceShieldId,
+              deviceName = deviceName,
+              isAdminKnown = !adminSignedOutByUser && VipAndPresenceRepository.DEFAULT_ADMIN_ENABLED,
+            ),
           )
         }
         val integrityOk = startup.integrityOk
@@ -658,7 +719,9 @@ class PyRunnerViewModel(
       } else {
         false
       }
-      val isAdmin = isGoogleAdmin || isOnlineAdmin
+      val isAdmin = isGoogleAdmin ||
+        isOnlineAdmin ||
+        (!adminSignedOutByUser && VipAndPresenceRepository.DEFAULT_ADMIN_ENABLED)
 
       val localVip = repo.loadCurrentLocalVipAccess(
         deviceId = deviceShieldId,
@@ -829,7 +892,18 @@ class PyRunnerViewModel(
             VipAndPresenceRepository.reportTamperBanAsync(app, banReason)
             IntegrityGuard.triggerServerBanLock(app, banReason)
           } else if (rem <= 0L || rem > maxRemSec) {
-            revokeLocalVipState()
+            if (curVip.activeKey == VipAndPresenceRepository.DEFAULT_VIP_KEY_ID && VipAndPresenceRepository.DEFAULT_VIP_ENABLED) {
+              applyVerifiedVipState(
+                repo.buildDefaultVipAccessState(
+                  deviceId = deviceShieldId,
+                  deviceName = deviceName,
+                  isAdminKnown = curVip.isAdmin,
+                  isGoogleAdminKnown = curVip.isGoogleAdmin,
+                ),
+              )
+            } else {
+              revokeLocalVipState()
+            }
           } else if (rem != curVip.remainingSeconds) {
             vipStateFlow.update { it.copy(remainingSeconds = rem) }
           }
@@ -888,13 +962,13 @@ class PyRunnerViewModel(
         val post = repo.fetchVipFreePostOnce(force = true)
         vipFreePostFlow.value = post
 
-        if (vipStateFlow.value.vipActive) {
+        if (vipStateFlow.value.vipActive && vipStateFlow.value.activeKey != VipAndPresenceRepository.DEFAULT_VIP_KEY_ID) {
           repo.verifyVipAccessOnlineOnce(deviceShieldId, deviceName).onSuccess { verified ->
             applyVerifiedVipState(verified)
           }.onFailure { err ->
             vipErrorFlow.value = err.localizedMessage ?: "Failed to sync VIP status."
           }
-        } else {
+        } else if (!vipStateFlow.value.vipActive) {
           val (rawBlocked, blockReason) = repo.checkBlockedStatusOnce(deviceShieldId, force = true)
           val blockedNow = rawBlocked && !vipStateFlow.value.isAdmin
           vipStateFlow.update {
@@ -967,7 +1041,8 @@ class PyRunnerViewModel(
     isAdminSyncingFlow.value = true
     viewModelScope.launch {
       try {
-        if (!repo.checkIsGoogleAdmin()) {
+        val defaultAdminActive = VipAndPresenceRepository.DEFAULT_ADMIN_ENABLED && !adminSignedOutByUser
+        if (!defaultAdminActive && !repo.checkIsGoogleAdmin()) {
           val valid = repo.verifyOnlineAdminSessionValid()
           if (!valid) {
             revokeOnlineAdminStateDueToSessionExpiry()
@@ -1298,6 +1373,7 @@ class PyRunnerViewModel(
   }
 
   private fun handleAdminSignedIn(email: String, isGoogle: Boolean) {
+    adminSignedOutByUser = false
     isAdminAuthInProgressFlow.value = false
     showAuthCancelledDialogFlow.value = false
     authCancelledDiagnosticFlow.value = null
@@ -2186,132 +2262,60 @@ class PyRunnerViewModel(
     pyLockToolFlow.update { it.copy(isProcessing = true, error = null, success = null) }
 
     viewModelScope.launch {
-      if (isStealthA9x) {
-        val res = withContext(Dispatchers.Default) {
-          if (PyLockCipher.isStealthA9xScript(current.sourceContent)) {
-            PyLockCipher.tryUnlockStealthA9xScript(current.sourceContent, "")
-          } else {
-            PyLockCipher.tryUnlockLegacyStealthA9xScript(current.sourceContent, "")
+      if (isStealthA9x || isAppExclusive) {
+        val decodeOutcome = withContext(Dispatchers.Default) {
+          val masterKey = com.example.python.RuntimeVault.resolveAppExclusiveMasterKey(app)
+          try {
+            A9xFileDecoder.decode(
+              sourceFileName = current.sourceFileName,
+              rawBytes = if (current.sourceRawBytes.isNotEmpty()) current.sourceRawBytes else current.sourceContent.toByteArray(Charsets.UTF_8),
+              masterKey32 = masterKey,
+              customPassword = customPassword,
+              allowExpired = true,
+            )
+          } finally {
+            masterKey?.fill(0)
           }
         }
-        when (res) {
-          is PyLockCipher.A9xUnlockResult.Success -> {
-            val outName = res.data.originalFileName.ifBlank {
-              current.sourceFileName.removePrefix("protected_").ifBlank { "unlocked.py" }
+        when (decodeOutcome) {
+          is A9xDecodeOutcome.Decoded -> {
+            val outName = decodeOutcome.originalFileName
+            val validityNote = when {
+              decodeOutcome.wasExpired && decodeOutcome.validityDays > 0 -> " · ${decodeOutcome.validityDays}d validity (expired, recovered)"
+              decodeOutcome.validityDays > 0 -> " · ${decodeOutcome.validityDays}d validity"
+              else -> ""
             }
-            val unlockedText = String(res.data.rawBytes, Charsets.UTF_8)
-            val validityText = if (res.validityDays > 0) "${res.validityDays}d validity" else "Lifetime"
             pyLockToolFlow.update {
               it.copy(
                 isProcessing = false,
-                encryptedCode = unlockedText,
-                outputBytes = res.data.rawBytes,
-                isBinaryOutput = false,
-                outputMimeType = "text/x-python",
+                encryptedCode = decodeOutcome.textPreview,
+                outputBytes = decodeOutcome.rawBytes,
+                isBinaryOutput = !decodeOutcome.isTextPreviewable,
+                outputMimeType = decodeOutcome.mimeType,
                 outputFileName = outName,
                 error = null,
-                success = "Unlocked '$outName' (${res.data.rawBytes.size} B · verified · $validityText)!",
+                success = "Decoded '$outName' (${decodeOutcome.rawBytes.size} B · ${decodeOutcome.detectedFormat}$validityNote)!",
               )
             }
-            adminNoticeFlow.value = "Unlocked $outName!"
+            adminNoticeFlow.value = "Decoded $outName!"
           }
-          is PyLockCipher.A9xUnlockResult.Expired -> {
+          is A9xDecodeOutcome.PasswordRequired -> {
             pyLockToolFlow.update {
               it.copy(
                 isProcessing = false,
-                error = "Session Failed — this file's ${res.validityDays}-day validity has expired.",
+                error = decodeOutcome.hint,
                 success = null,
               )
             }
           }
-          PyLockCipher.A9xUnlockResult.Invalid -> {
+          is A9xDecodeOutcome.Failed -> {
             pyLockToolFlow.update {
               it.copy(
                 isProcessing = false,
-                error = "Unlock failed — verification mismatch or tampered container.",
+                error = decodeOutcome.reason,
                 success = null,
               )
             }
-          }
-        }
-        return@launch
-      }
-      if (isAppExclusive) {
-        var expiredValidityDays: Int? = null
-        var a9xValidityDays = 0
-        val decrypted = withContext(Dispatchers.Default) {
-          val masterKey = com.example.python.RuntimeVault.resolveAppExclusiveMasterKey(app)
-            ?: return@withContext null
-          try {
-            if (isA9x) {
-              val res = if (PyLockCipher.isA9xBytes(current.sourceRawBytes, masterKey)) {
-                PyLockCipher.tryUnlockA9xResult(current.sourceRawBytes, masterKey)
-              } else {
-                PyLockCipher.tryUnlockA9xLegacyResult(current.sourceRawBytes, masterKey)
-              }
-              when (res) {
-                is PyLockCipher.A9xUnlockResult.Success -> {
-                  a9xValidityDays = res.validityDays
-                  res.data
-                }
-                is PyLockCipher.A9xUnlockResult.Expired -> {
-                  expiredValidityDays = res.validityDays
-                  null
-                }
-                PyLockCipher.A9xUnlockResult.Invalid -> null
-              }
-            } else if (isA9xbd) {
-              PyLockCipher.tryUnlockA9xbdBytes(current.sourceRawBytes, masterKey)
-            } else if (current.isPythonFile && current.sourceContent.isNotEmpty()) {
-              PyLockCipher.tryUnlockAppExclusivePyScript(current.sourceContent, masterKey)
-            } else {
-              PyLockCipher.tryUnlockAppExclusiveBytes(current.sourceRawBytes, masterKey)
-            }
-          } finally {
-            masterKey.fill(0)
-          }
-        }
-        if (decrypted != null) {
-          val fallbackName = when {
-            isA9x -> current.sourceFileName.removeSuffix(".A9X").removeSuffix(".a9x").ifBlank { "unlocked_file.bin" }
-            isA9xbd -> current.sourceFileName.removeSuffix(".a9xbd").ifBlank { "unlocked_file.bin" }
-            else -> current.sourceFileName.removeSuffix(".arapp").removePrefix("protected_").ifBlank { "unlocked_file.bin" }
-          }
-          val outName = decrypted.originalFileName.ifBlank { fallbackName }
-          val isTextOut = outName.endsWith(".py", ignoreCase = true) ||
-            outName.endsWith(".txt", ignoreCase = true) ||
-            outName.endsWith(".json", ignoreCase = true)
-          val textPreview = if (isTextOut && decrypted.rawBytes.size <= 512_000) {
-            String(decrypted.rawBytes, Charsets.UTF_8)
-          } else {
-            ""
-          }
-          val validityNote = if (a9xValidityDays > 0) " · ${a9xValidityDays}d validity" else ""
-          pyLockToolFlow.update {
-            it.copy(
-              isProcessing = false,
-              encryptedCode = textPreview,
-              outputBytes = decrypted.rawBytes,
-              isBinaryOutput = !isTextOut,
-              outputMimeType = if (outName.endsWith(".py", ignoreCase = true)) "text/x-python" else "application/octet-stream",
-              outputFileName = outName,
-              error = null,
-              success = "Unlocked '$outName' (${decrypted.rawBytes.size} B · Native .so verified$validityNote)!",
-            )
-          }
-          adminNoticeFlow.value = "Unlocked $outName!"
-        } else {
-          val errText = if (expiredValidityDays != null) {
-            "Session Failed — this .A9X file's ${expiredValidityDays}-day validity has expired."
-          } else {
-            "Failed to unlock container (native app key mismatch or tampered file)."
-          }
-          pyLockToolFlow.update {
-            it.copy(
-              isProcessing = false,
-              error = errText,
-              success = null,
-            )
           }
         }
         return@launch
@@ -2399,6 +2403,240 @@ class PyRunnerViewModel(
     pyLockToolFlow.value = PyLockToolState()
   }
 
+  fun openA9xDecoderDialog() {
+    showA9xDecoderDialogFlow.value = true
+  }
+
+  fun closeA9xDecoderDialog() {
+    showA9xDecoderDialogFlow.value = false
+  }
+
+  fun clearA9xDecoder() {
+    a9xDecoderStateFlow.value = A9xDecoderState()
+  }
+
+  fun importLocalA9xUri(uri: Uri) {
+    a9xDecoderStateFlow.value = A9xDecoderState(
+      isDecoding = true,
+      error = null,
+      successMessage = null,
+    )
+    viewModelScope.launch {
+      val readRes = withContext(Dispatchers.IO) {
+        runCatching {
+          var displayName = "imported.A9X"
+          app.contentResolver.query(uri, arrayOf(OpenableColumns.DISPLAY_NAME), null, null, null)?.use { cursor ->
+            if (cursor.moveToFirst()) {
+              val idx = cursor.getColumnIndex(OpenableColumns.DISPLAY_NAME)
+              if (idx >= 0) {
+                displayName = cursor.getString(idx).orEmpty().ifBlank { displayName }
+              }
+            }
+          }
+          val bytes = app.contentResolver.openInputStream(uri)?.use { stream ->
+            stream.readBytes()
+          } ?: ByteArray(0)
+          require(bytes.isNotEmpty()) { "Selected file is empty." }
+          require(bytes.size <= 15 * 1024 * 1024) { "File is too large (max 15 MB)." }
+          displayName to bytes
+        }
+      }
+      readRes.onSuccess { (name, bytes) ->
+        importLocalA9xBytes(name, bytes)
+      }.onFailure { err ->
+        a9xDecoderStateFlow.value = A9xDecoderState(
+          isDecoding = false,
+          error = err.localizedMessage ?: "Failed to read selected local file.",
+        )
+      }
+    }
+  }
+
+  fun importLocalA9xBytes(rawFileName: String, rawBytes: ByteArray, customPassword: String = "") {
+    val cleanName = rawFileName.trim().ifBlank { "imported.A9X" }
+    if (rawBytes.isEmpty()) {
+      a9xDecoderStateFlow.value = A9xDecoderState(
+        importedFileName = cleanName,
+        error = "Selected file is empty.",
+      )
+      return
+    }
+    a9xDecoderStateFlow.value = A9xDecoderState(
+      importedFileName = cleanName,
+      importedRawBytes = rawBytes,
+      importedSizeBytes = rawBytes.size,
+      isDecoding = true,
+    )
+    viewModelScope.launch {
+      val outcome = withContext(Dispatchers.Default) {
+        val masterKey = com.example.python.RuntimeVault.resolveAppExclusiveMasterKey(app)
+        try {
+          A9xFileDecoder.decode(
+            sourceFileName = cleanName,
+            rawBytes = rawBytes,
+            masterKey32 = masterKey,
+            customPassword = customPassword,
+            allowExpired = true,
+          )
+        } finally {
+          masterKey?.fill(0)
+        }
+      }
+      when (outcome) {
+        is A9xDecodeOutcome.Decoded -> {
+          val expiredTag = if (outcome.wasExpired) " (validity expired, recovered)" else ""
+          a9xDecoderStateFlow.value = A9xDecoderState(
+            importedFileName = cleanName,
+            importedRawBytes = rawBytes,
+            importedSizeBytes = rawBytes.size,
+            decodedFileName = outcome.originalFileName,
+            decodedRawBytes = outcome.rawBytes,
+            decodedTextPreview = outcome.textPreview,
+            isTextPreviewable = outcome.isTextPreviewable,
+            decodedMimeType = outcome.mimeType,
+            detectedFormat = outcome.detectedFormat,
+            layersUnwrapped = outcome.layersUnwrapped,
+            validityDays = outcome.validityDays,
+            wasExpired = outcome.wasExpired,
+            requiresPassword = false,
+            isDecoding = false,
+            successMessage = "Decoded '$cleanName' → '${outcome.originalFileName}' (${outcome.rawBytes.size} B)$expiredTag",
+          )
+        }
+        is A9xDecodeOutcome.PasswordRequired -> {
+          a9xDecoderStateFlow.value = A9xDecoderState(
+            importedFileName = cleanName,
+            importedRawBytes = rawBytes,
+            importedSizeBytes = rawBytes.size,
+            detectedFormat = outcome.detectedFormat,
+            requiresPassword = true,
+            passwordHint = outcome.hint,
+            isDecoding = false,
+          )
+        }
+        is A9xDecodeOutcome.Failed -> {
+          a9xDecoderStateFlow.value = A9xDecoderState(
+            importedFileName = cleanName,
+            importedRawBytes = rawBytes,
+            importedSizeBytes = rawBytes.size,
+            isDecoding = false,
+            error = outcome.reason,
+          )
+        }
+      }
+    }
+  }
+
+  fun decodeImportedA9xWithPassword(password: String) {
+    val cur = a9xDecoderStateFlow.value
+    if (cur.importedRawBytes.isEmpty()) return
+    val pwd = password.trim()
+    if (pwd.isEmpty()) {
+      a9xDecoderStateFlow.update { it.copy(error = "Please enter the file password.") }
+      return
+    }
+    importLocalA9xBytes(cur.importedFileName, cur.importedRawBytes, customPassword = pwd)
+  }
+
+  fun writeDecodedA9xToUri(uri: Uri) {
+    val cur = a9xDecoderStateFlow.value
+    if (cur.decodedRawBytes.isEmpty() && cur.decodedFileName.isBlank()) return
+    a9xDecoderStateFlow.update { it.copy(isSaving = true, error = null) }
+    viewModelScope.launch {
+      val res = withContext(Dispatchers.IO) {
+        runCatching {
+          app.contentResolver.openOutputStream(uri)?.use { out ->
+            out.write(cur.decodedRawBytes)
+            out.flush()
+          } ?: error("Cannot open output stream for selected destination.")
+        }
+      }
+      res.onSuccess {
+        a9xDecoderStateFlow.update {
+          it.copy(
+            isSaving = false,
+            error = null,
+            successMessage = "Saved '${cur.decodedFileName}' (${cur.decodedRawBytes.size} B)!",
+          )
+        }
+      }.onFailure { err ->
+        a9xDecoderStateFlow.update {
+          it.copy(
+            isSaving = false,
+            error = err.localizedMessage ?: "Failed to save decoded file.",
+          )
+        }
+      }
+    }
+  }
+
+  fun saveDecodedA9xToDownloads(onNeedSafFallback: (fileName: String, mimeType: String) -> Unit) {
+    val cur = a9xDecoderStateFlow.value
+    if (cur.decodedRawBytes.isEmpty() && cur.decodedFileName.isBlank()) return
+    val fileName = cur.decodedFileName.ifBlank { "decoded.py" }
+    val mimeType = cur.decodedMimeType.ifBlank { "application/octet-stream" }
+    if (Build.VERSION.SDK_INT < Build.VERSION_CODES.Q) {
+      onNeedSafFallback(fileName, mimeType)
+      return
+    }
+    a9xDecoderStateFlow.update { it.copy(isSaving = true, error = null) }
+    viewModelScope.launch {
+      val res = withContext(Dispatchers.IO) {
+        runCatching {
+          val resolver = app.contentResolver
+          val values = ContentValues().apply {
+            put(MediaStore.Downloads.DISPLAY_NAME, fileName)
+            put(MediaStore.Downloads.MIME_TYPE, mimeType)
+            put(
+              MediaStore.Downloads.RELATIVE_PATH,
+              "${Environment.DIRECTORY_DOWNLOADS}/ARIYAN_DECODED",
+            )
+            put(MediaStore.Downloads.IS_PENDING, 1)
+          }
+          val itemUri = resolver.insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, values)
+            ?: error("MediaStore insert returned null")
+          try {
+            resolver.openOutputStream(itemUri)?.use { out ->
+              out.write(cur.decodedRawBytes)
+              out.flush()
+            } ?: error("Cannot open Downloads output stream")
+            val readyValues = ContentValues().apply {
+              put(MediaStore.Downloads.IS_PENDING, 0)
+            }
+            resolver.update(itemUri, readyValues, null, null)
+          } catch (writeErr: Throwable) {
+            runCatching { resolver.delete(itemUri, null, null) }
+            throw writeErr
+          }
+          fileName
+        }
+      }
+      res.onSuccess { savedName ->
+        a9xDecoderStateFlow.update {
+          it.copy(
+            isSaving = false,
+            error = null,
+            successMessage = "Saved directly to Downloads/ARIYAN_DECODED/$savedName",
+          )
+        }
+      }.onFailure {
+        a9xDecoderStateFlow.update { it.copy(isSaving = false) }
+        onNeedSafFallback(fileName, mimeType)
+      }
+    }
+  }
+
+  fun copyDecodedA9xPreviewToClipboard() {
+    val cur = a9xDecoderStateFlow.value
+    if (!cur.isTextPreviewable || cur.decodedRawBytes.isEmpty()) return
+    val text = String(cur.decodedRawBytes, Charsets.UTF_8)
+    val cm = app.getSystemService(Context.CLIPBOARD_SERVICE) as? ClipboardManager ?: return
+    cm.setPrimaryClip(ClipData.newPlainText(cur.decodedFileName.ifBlank { "decoded.py" }, text))
+    a9xDecoderStateFlow.update {
+      it.copy(successMessage = "Copied '${cur.decodedFileName}' source to clipboard!")
+    }
+  }
+
   fun pinCurrentApkSignature() {
     if (!IntegrityGuard.verifyOrExit(app)) return
     if (!vipStateFlow.value.isAdmin) return
@@ -2475,6 +2713,7 @@ class PyRunnerViewModel(
   }
 
   fun signOutAdmin(credentialManager: CredentialManager) {
+    adminSignedOutByUser = true
     showAdminDialogFlow.value = false
     clearAdminLists()
     clearAdminPasswordChangeMessages()
